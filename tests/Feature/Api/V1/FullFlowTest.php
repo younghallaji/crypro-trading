@@ -3,7 +3,9 @@
 namespace Tests\Feature\Api\V1;
 
 use App\Models\User;
+use App\Notifications\EmailVerificationOtp;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Notification;
 use Tests\TestCase;
 use Tests\Traits\MocksCoinGecko;
 
@@ -13,6 +15,7 @@ class FullFlowTest extends TestCase
 
     public function test_complete_trading_flow(): void
     {
+        Notification::fake();
         $this->mockCoinGeckoSuccess();
 
         // 1. Register
@@ -25,6 +28,12 @@ class FullFlowTest extends TestCase
 
         $registerResponse->assertStatus(201);
         $user = User::where('email', 'flow@test.com')->first();
+
+        // 1b. Verify OTP was sent
+        Notification::assertSentTo($user, EmailVerificationOtp::class);
+
+        // 1c. Verify email (simulate verification)
+        $user->forceFill(['email_verified_at' => now()])->save();
 
         // 2. Check initial wallet balance (should be 0)
         $walletResponse = $this->actingAs($user, 'sanctum')
@@ -43,44 +52,48 @@ class FullFlowTest extends TestCase
         $ratesResponse->assertOk()
             ->assertJsonCount(3, 'data');
 
-        // 5. Buy BTC
+        // 5. Buy BTC (spend 1,000,000 NGN)
         $buyResponse = $this->actingAs($user, 'sanctum')
             ->postJson('/api/v1/trades/buy', [
                 'crypto_currency' => 'BTC',
-                'amount'          => 0.01,
+                'amount'          => 1000000,
             ]);
         $buyResponse->assertStatus(201)
             ->assertJsonPath('data.type', 'buy')
             ->assertJsonPath('data.crypto_currency', 'BTC');
 
-        // 6. Check crypto wallet
+        $btcBought = $buyResponse->json('data.crypto_amount');
+
+        // 6. Check crypto wallet has the BTC
         $cryptoResponse = $this->actingAs($user, 'sanctum')
             ->getJson('/api/v1/crypto-wallets/btc');
         $cryptoResponse->assertOk()
-            ->assertJsonPath('data.balance', '0.01000000');
+            ->assertJsonPath('data.balance', $btcBought);
 
-        // 7. Buy ETH
+        // 7. Buy ETH (spend 500,000 NGN)
         $buyEthResponse = $this->actingAs($user, 'sanctum')
             ->postJson('/api/v1/trades/buy', [
                 'crypto_currency' => 'ETH',
-                'amount'          => 0.1,
+                'amount'          => 500000,
             ]);
         $buyEthResponse->assertStatus(201);
 
-        // 8. Sell half BTC
+        // 8. Sell BTC to receive 200,000 NGN
         $sellResponse = $this->actingAs($user, 'sanctum')
             ->postJson('/api/v1/trades/sell', [
                 'crypto_currency' => 'BTC',
-                'amount'          => 0.005,
+                'amount'          => 200000,
             ]);
         $sellResponse->assertStatus(201)
             ->assertJsonPath('data.type', 'sell');
 
-        // 9. Check BTC balance (should be 0.005)
+        // 9. Check BTC balance decreased
+        $btcSold = $sellResponse->json('data.crypto_amount');
+        $expectedBtc = bcsub($btcBought, $btcSold, 8);
         $cryptoResponse = $this->actingAs($user, 'sanctum')
             ->getJson('/api/v1/crypto-wallets/btc');
         $cryptoResponse->assertOk()
-            ->assertJsonPath('data.balance', '0.00500000');
+            ->assertJsonPath('data.balance', $expectedBtc);
 
         // 10. Check trade history (2 buys + 1 sell = 3)
         $tradesResponse = $this->actingAs($user, 'sanctum')

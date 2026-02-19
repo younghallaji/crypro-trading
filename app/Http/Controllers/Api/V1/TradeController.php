@@ -25,7 +25,7 @@ class TradeController extends Controller
         $trade = $this->tradingService->executeBuy(
             $request->user(),
             $crypto,
-            number_format($request->validated('amount'), 8, '.', ''),
+            number_format($request->validated('amount'), 4, '.', ''),
         );
 
         return response()->json([
@@ -40,7 +40,7 @@ class TradeController extends Controller
         $trade = $this->tradingService->executeSell(
             $request->user(),
             $crypto,
-            number_format($request->validated('amount'), 8, '.', ''),
+            number_format($request->validated('amount'), 4, '.', ''),
         );
 
         return response()->json([

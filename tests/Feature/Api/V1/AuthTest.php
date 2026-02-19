@@ -3,7 +3,9 @@
 namespace Tests\Feature\Api\V1;
 
 use App\Models\User;
+use App\Notifications\EmailVerificationOtp;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Notification;
 use Tests\TestCase;
 
 class AuthTest extends TestCase
@@ -12,6 +14,8 @@ class AuthTest extends TestCase
 
     public function test_user_can_register_with_valid_data(): void
     {
+        Notification::fake();
+
         $response = $this->postJson('/api/v1/auth/register', [
             'name'                  => 'John Doe',
             'email'                 => 'john@example.com',
@@ -23,11 +27,27 @@ class AuthTest extends TestCase
         $response->assertStatus(201)
             ->assertJsonStructure([
                 'data' => [
-                    'user' => ['id', 'name', 'email', 'phone', 'created_at'],
+                    'user' => ['id', 'name', 'email', 'phone', 'email_verified_at', 'created_at'],
                     'token',
                 ],
             ])
-            ->assertJsonPath('data.user.email', 'john@example.com');
+            ->assertJsonPath('data.user.email', 'john@example.com')
+            ->assertJsonPath('data.user.email_verified_at', null);
+    }
+
+    public function test_registration_sends_verification_otp(): void
+    {
+        Notification::fake();
+
+        $this->postJson('/api/v1/auth/register', [
+            'name'                  => 'John Doe',
+            'email'                 => 'john@example.com',
+            'password'              => 'SecureP@ss1',
+            'password_confirmation' => 'SecureP@ss1',
+        ]);
+
+        $user = User::where('email', 'john@example.com')->first();
+        Notification::assertSentTo($user, EmailVerificationOtp::class);
     }
 
     public function test_registration_fails_with_duplicate_email(): void
@@ -59,6 +79,8 @@ class AuthTest extends TestCase
 
     public function test_registration_creates_naira_wallet(): void
     {
+        Notification::fake();
+
         $this->postJson('/api/v1/auth/register', [
             'name'                  => 'John Doe',
             'email'                 => 'john@example.com',
@@ -73,6 +95,8 @@ class AuthTest extends TestCase
 
     public function test_registration_creates_all_crypto_wallets(): void
     {
+        Notification::fake();
+
         $this->postJson('/api/v1/auth/register', [
             'name'                  => 'John Doe',
             'email'                 => 'john@example.com',

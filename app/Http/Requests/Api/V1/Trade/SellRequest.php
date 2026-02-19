@@ -14,10 +14,18 @@ class SellRequest extends FormRequest
     public function rules(): array
     {
         $supported = implode(',', config('trading.supported_cryptos'));
+        $minNgn = config('trading.minimum_amounts.trade_ngn');
 
         return [
             'crypto_currency' => ['required', 'string', "in:{$supported}"],
-            'amount'          => ['required', 'numeric', 'gt:0'],
+            'amount'          => ['required', 'numeric', "min:{$minNgn}"],
+        ];
+    }
+
+    public function messages(): array
+    {
+        return [
+            'amount.min' => 'The minimum trade amount is NGN :min.',
         ];
     }
 }

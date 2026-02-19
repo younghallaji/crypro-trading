@@ -10,7 +10,6 @@ use App\Enums\TransactionType;
 use App\Enums\CryptoCurrency;
 use App\Exceptions\InsufficientBalanceException;
 use App\Exceptions\MinimumAmountException;
-use App\Exceptions\TradeFailedException;
 use App\Models\CryptoWallet;
 use App\Models\PlatformLedgerEntry;
 use App\Models\Trade;
@@ -28,54 +27,48 @@ class TradingService
         private readonly CryptoWalletService $cryptoWalletService,
     ) {}
 
-    public function executeBuy(User $user, CryptoCurrency $crypto, string $amount): Trade
+    public function executeBuy(User $user, CryptoCurrency $crypto, string $nairaAmount): Trade
     {
-        $this->validateMinimumCryptoAmount($crypto, $amount);
-
         $rate = $this->rateService->getRateFor($crypto);
 
-        return DB::transaction(function () use ($user, $crypto, $amount, $rate) {
+        return DB::transaction(function () use ($user, $crypto, $nairaAmount, $rate) {
             $wallet = Wallet::where('user_id', $user->id)->lockForUpdate()->first();
             $cryptoWallet = CryptoWallet::where('user_id', $user->id)
                 ->where('crypto_currency', $crypto->value)
                 ->lockForUpdate()
                 ->first();
 
-            // Calculate amounts
-            $grossNaira = bcmul($amount, $rate->ngnPrice, 4);
+            // Calculate: user spends nairaAmount total (inclusive of fee)
             $feePercentage = $this->feeService->getBuyFeePercentage();
-            $feeAmount = $this->feeService->calculateFee($grossNaira, $feePercentage);
-            $totalDebit = bcadd($grossNaira, $feeAmount, 4);
+            $feeDivisor = bcadd('1', bcdiv($feePercentage, '100', 8), 8);
+            $grossNaira = bcdiv($nairaAmount, $feeDivisor, 4);
+            $feeAmount = bcsub($nairaAmount, $grossNaira, 4);
+            $cryptoAmount = bcdiv($grossNaira, $rate->ngnPrice, 8);
 
-            // Validate minimum NGN
-            $minNgn = (string) config('trading.minimum_amounts.trade_ngn');
-            if (bccomp($grossNaira, $minNgn, 4) < 0) {
-                throw new MinimumAmountException(
-                    "Minimum trade amount is NGN {$minNgn}. Your trade value is NGN {$grossNaira}."
-                );
-            }
+            // Validate minimum crypto amount
+            $this->validateMinimumCryptoAmount($crypto, $cryptoAmount);
 
             // Validate balance
-            if (bccomp($wallet->balance, $totalDebit, 4) < 0) {
+            if (bccomp($wallet->balance, $nairaAmount, 4) < 0) {
                 throw new InsufficientBalanceException(
-                    "Insufficient Naira balance. Required: NGN {$totalDebit}, Available: NGN {$wallet->balance}"
+                    "Insufficient Naira balance. Required: NGN {$nairaAmount}, Available: NGN {$wallet->balance}"
                 );
             }
 
             // Execute: Debit Naira
             $nairaTransaction = $this->walletService->debit(
                 $wallet,
-                (float) $totalDebit,
+                (float) $nairaAmount,
                 TransactionType::TRADE_DEBIT,
-                "Buy {$amount} {$crypto->value} at NGN {$rate->ngnPrice}",
+                "Buy {$cryptoAmount} {$crypto->value} at NGN {$rate->ngnPrice}",
             );
 
             // Execute: Credit Crypto
             $cryptoTransaction = $this->cryptoWalletService->credit(
                 $cryptoWallet,
-                (float) $amount,
+                (float) $cryptoAmount,
                 CryptoTransactionType::TRADE_CREDIT,
-                "Bought {$amount} {$crypto->value}",
+                "Bought {$cryptoAmount} {$crypto->value}",
             );
 
             // Create Trade record
@@ -84,12 +77,12 @@ class TradingService
                 'reference'             => 'TRD-' . Str::uuid(),
                 'type'                  => TradeType::BUY->value,
                 'crypto_currency'       => $crypto->value,
-                'crypto_amount'         => $amount,
+                'crypto_amount'         => $cryptoAmount,
                 'rate'                  => $rate->ngnPrice,
                 'naira_amount'          => $grossNaira,
                 'fee_percentage'        => $feePercentage,
                 'fee_amount'            => $feeAmount,
-                'net_amount'            => $totalDebit,
+                'net_amount'            => $nairaAmount,
                 'status'                => TradeStatus::COMPLETED->value,
                 'transaction_id'        => $nairaTransaction->id,
                 'crypto_transaction_id' => $cryptoTransaction->id,
@@ -104,7 +97,7 @@ class TradingService
                 'type'        => LedgerEntryType::FEE_REVENUE->value,
                 'amount'      => $feeAmount,
                 'currency'    => 'NGN',
-                'description' => "Fee from BUY {$amount} {$crypto->value}",
+                'description' => "Fee from BUY {$cryptoAmount} {$crypto->value}",
                 'reference'   => 'FEE-' . Str::uuid(),
             ]);
 
@@ -112,54 +105,48 @@ class TradingService
         });
     }
 
-    public function executeSell(User $user, CryptoCurrency $crypto, string $amount): Trade
+    public function executeSell(User $user, CryptoCurrency $crypto, string $nairaAmount): Trade
     {
-        $this->validateMinimumCryptoAmount($crypto, $amount);
-
         $rate = $this->rateService->getRateFor($crypto);
 
-        return DB::transaction(function () use ($user, $crypto, $amount, $rate) {
+        return DB::transaction(function () use ($user, $crypto, $nairaAmount, $rate) {
             $wallet = Wallet::where('user_id', $user->id)->lockForUpdate()->first();
             $cryptoWallet = CryptoWallet::where('user_id', $user->id)
                 ->where('crypto_currency', $crypto->value)
                 ->lockForUpdate()
                 ->first();
 
-            // Calculate amounts
-            $grossNaira = bcmul($amount, $rate->ngnPrice, 4);
+            // Calculate: user receives nairaAmount (after fee deduction)
             $feePercentage = $this->feeService->getSellFeePercentage();
-            $feeAmount = $this->feeService->calculateFee($grossNaira, $feePercentage);
-            $netCredit = bcsub($grossNaira, $feeAmount, 4);
+            $feeDivisor = bcsub('1', bcdiv($feePercentage, '100', 8), 8);
+            $grossNaira = bcdiv($nairaAmount, $feeDivisor, 4);
+            $feeAmount = bcsub($grossNaira, $nairaAmount, 4);
+            $cryptoAmount = bcdiv($grossNaira, $rate->ngnPrice, 8);
 
-            // Validate minimum NGN
-            $minNgn = (string) config('trading.minimum_amounts.trade_ngn');
-            if (bccomp($grossNaira, $minNgn, 4) < 0) {
-                throw new MinimumAmountException(
-                    "Minimum trade amount is NGN {$minNgn}. Your trade value is NGN {$grossNaira}."
-                );
-            }
+            // Validate minimum crypto amount
+            $this->validateMinimumCryptoAmount($crypto, $cryptoAmount);
 
             // Validate crypto balance
-            if (bccomp($cryptoWallet->balance, $amount, 8) < 0) {
+            if (bccomp($cryptoWallet->balance, $cryptoAmount, 8) < 0) {
                 throw new InsufficientBalanceException(
-                    "Insufficient {$crypto->value} balance. Required: {$amount}, Available: {$cryptoWallet->balance}"
+                    "Insufficient {$crypto->value} balance. Required: {$cryptoAmount}, Available: {$cryptoWallet->balance}"
                 );
             }
 
             // Execute: Debit Crypto
             $cryptoTransaction = $this->cryptoWalletService->debit(
                 $cryptoWallet,
-                (float) $amount,
+                (float) $cryptoAmount,
                 CryptoTransactionType::TRADE_DEBIT,
-                "Sold {$amount} {$crypto->value}",
+                "Sold {$cryptoAmount} {$crypto->value}",
             );
 
             // Execute: Credit Naira
             $nairaTransaction = $this->walletService->credit(
                 $wallet,
-                (float) $netCredit,
+                (float) $nairaAmount,
                 TransactionType::TRADE_CREDIT,
-                "Sell {$amount} {$crypto->value} at NGN {$rate->ngnPrice}",
+                "Sell {$cryptoAmount} {$crypto->value} at NGN {$rate->ngnPrice}",
             );
 
             // Create Trade record
@@ -168,12 +155,12 @@ class TradingService
                 'reference'             => 'TRD-' . Str::uuid(),
                 'type'                  => TradeType::SELL->value,
                 'crypto_currency'       => $crypto->value,
-                'crypto_amount'         => $amount,
+                'crypto_amount'         => $cryptoAmount,
                 'rate'                  => $rate->ngnPrice,
                 'naira_amount'          => $grossNaira,
                 'fee_percentage'        => $feePercentage,
                 'fee_amount'            => $feeAmount,
-                'net_amount'            => $netCredit,
+                'net_amount'            => $nairaAmount,
                 'status'                => TradeStatus::COMPLETED->value,
                 'transaction_id'        => $nairaTransaction->id,
                 'crypto_transaction_id' => $cryptoTransaction->id,
@@ -188,7 +175,7 @@ class TradingService
                 'type'        => LedgerEntryType::FEE_REVENUE->value,
                 'amount'      => $feeAmount,
                 'currency'    => 'NGN',
-                'description' => "Fee from SELL {$amount} {$crypto->value}",
+                'description' => "Fee from SELL {$cryptoAmount} {$crypto->value}",
                 'reference'   => 'FEE-' . Str::uuid(),
             ]);
 
@@ -202,7 +189,7 @@ class TradingService
 
         if (bccomp($amount, $minimum, 8) < 0) {
             throw new MinimumAmountException(
-                "Minimum {$crypto->value} trade amount is {$minimum}. You provided {$amount}."
+                "Trade amount too small. The resulting {$crypto->value} amount ({$amount}) is below the minimum of {$minimum}."
             );
         }
     }

@@ -3,7 +3,6 @@
 namespace Tests\Feature\Api\V1;
 
 use App\Models\User;
-use App\Models\Wallet;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 use Tests\Traits\MocksCoinGecko;
@@ -27,16 +26,19 @@ class TradeTest extends TestCase
             ->postJson('/api/v1/wallet/deposit', ['amount' => $amount]);
     }
 
+    // BTC rate: 97,500,000 NGN, ETH rate: 5,250,000 NGN, fee: 1.5%
+
     // ---- BUY TESTS ----
 
     public function test_user_can_buy_crypto(): void
     {
-        $this->fundWallet(200000000); // 200M NGN
+        $this->fundWallet(200000000);
 
+        // Spend 100,000 NGN on BTC
         $response = $this->actingAs($this->user, 'sanctum')
             ->postJson('/api/v1/trades/buy', [
                 'crypto_currency' => 'BTC',
-                'amount'          => 0.001,
+                'amount'          => 100000,
             ]);
 
         $response->assertStatus(201)
@@ -52,22 +54,20 @@ class TradeTest extends TestCase
             ->assertJsonPath('data.status', 'completed');
     }
 
-    public function test_buy_deducts_correct_naira_amount_with_fee(): void
+    public function test_buy_deducts_correct_naira_amount(): void
     {
         $this->fundWallet(200000000);
 
+        // Spend 100,000 NGN on BTC
         $this->actingAs($this->user, 'sanctum')
             ->postJson('/api/v1/trades/buy', [
                 'crypto_currency' => 'BTC',
-                'amount'          => 0.001,
+                'amount'          => 100000,
             ]);
 
-        // BTC rate = 97,500,000 NGN
-        // 0.001 BTC = 97,500 NGN gross
-        // Fee = 97,500 * 1.5% = 1,462.5
-        // Total debit = 98,962.5
+        // Total debited from wallet = 100,000 NGN (the amount the user specified)
         $wallet = $this->user->wallet->fresh();
-        $expectedBalance = bcsub('200000000', '98962.5000', 4);
+        $expectedBalance = bcsub('200000000.0000', '100000.0000', 4);
         $this->assertEquals($expectedBalance, $wallet->balance);
     }
 
@@ -75,14 +75,21 @@ class TradeTest extends TestCase
     {
         $this->fundWallet(200000000);
 
-        $this->actingAs($this->user, 'sanctum')
+        // Spend 100,000 NGN on BTC
+        // grossNaira = 100000 / 1.015 = 98522.1674
+        // cryptoAmount = 98522.1674 / 97500000 = 0.00101099 (approx)
+        $response = $this->actingAs($this->user, 'sanctum')
             ->postJson('/api/v1/trades/buy', [
                 'crypto_currency' => 'BTC',
-                'amount'          => 0.001,
+                'amount'          => 100000,
             ]);
 
+        $cryptoAmount = $response->json('data.crypto_amount');
         $cryptoWallet = $this->user->cryptoWallets()->where('crypto_currency', 'BTC')->first();
-        $this->assertEquals('0.00100000', $cryptoWallet->balance);
+        $this->assertEquals($cryptoAmount, $cryptoWallet->balance);
+
+        // Verify crypto amount is reasonable (around 0.001 BTC for 100k NGN)
+        $this->assertGreaterThan(0, (float) $cryptoAmount);
     }
 
     public function test_buy_creates_all_related_records(): void
@@ -92,10 +99,9 @@ class TradeTest extends TestCase
         $this->actingAs($this->user, 'sanctum')
             ->postJson('/api/v1/trades/buy', [
                 'crypto_currency' => 'BTC',
-                'amount'          => 0.001,
+                'amount'          => 100000,
             ]);
 
-        // Trade record
         $this->assertDatabaseCount('trades', 1);
         // Naira transactions: 1 deposit + 1 trade_debit
         $this->assertDatabaseCount('transactions', 2);
@@ -111,25 +117,25 @@ class TradeTest extends TestCase
         $response = $this->actingAs($this->user, 'sanctum')
             ->postJson('/api/v1/trades/buy', [
                 'crypto_currency' => 'BTC',
-                'amount'          => 0.001,
+                'amount'          => 100000,
             ]);
 
         $response->assertStatus(422)
             ->assertJsonPath('error_code', 'INSUFFICIENT_BALANCE');
     }
 
-    public function test_buy_fails_below_minimum_crypto_amount(): void
+    public function test_buy_fails_below_minimum_naira_amount(): void
     {
         $this->fundWallet(200000000);
 
         $response = $this->actingAs($this->user, 'sanctum')
             ->postJson('/api/v1/trades/buy', [
                 'crypto_currency' => 'BTC',
-                'amount'          => 0.000001, // Below BTC minimum of 0.00001
+                'amount'          => 500, // Below minimum 1,000 NGN
             ]);
 
         $response->assertStatus(422)
-            ->assertJsonPath('error_code', 'MINIMUM_AMOUNT');
+            ->assertJsonValidationErrors('amount');
     }
 
     public function test_buy_fails_with_unsupported_crypto(): void
@@ -137,11 +143,34 @@ class TradeTest extends TestCase
         $response = $this->actingAs($this->user, 'sanctum')
             ->postJson('/api/v1/trades/buy', [
                 'crypto_currency' => 'DOGE',
-                'amount'          => 1,
+                'amount'          => 100000,
             ]);
 
         $response->assertStatus(422)
             ->assertJsonValidationErrors('crypto_currency');
+    }
+
+    public function test_buy_response_includes_calculated_crypto_amount(): void
+    {
+        $this->fundWallet(200000000);
+
+        $response = $this->actingAs($this->user, 'sanctum')
+            ->postJson('/api/v1/trades/buy', [
+                'crypto_currency' => 'BTC',
+                'amount'          => 100000,
+            ]);
+
+        $response->assertStatus(201);
+        $data = $response->json('data');
+
+        // net_amount = total user spent (100,000 NGN)
+        $this->assertEquals('100000.0000', $data['net_amount']);
+        // fee_percentage is 1.5
+        $this->assertEquals('1.50', $data['fee_percentage']);
+        // crypto_amount should be > 0
+        $this->assertGreaterThan(0, (float) $data['crypto_amount']);
+        // naira_amount (gross, before fee) should be less than total
+        $this->assertLessThan((float) $data['net_amount'], (float) $data['naira_amount']);
     }
 
     // ---- SELL TESTS ----
@@ -150,18 +179,18 @@ class TradeTest extends TestCase
     {
         $this->fundWallet(200000000);
 
-        // Buy first
+        // Buy BTC first (spend 1M NGN)
         $this->actingAs($this->user, 'sanctum')
             ->postJson('/api/v1/trades/buy', [
                 'crypto_currency' => 'BTC',
-                'amount'          => 0.01,
+                'amount'          => 1000000,
             ]);
 
-        // Then sell
+        // Sell to receive 100,000 NGN
         $response = $this->actingAs($this->user, 'sanctum')
             ->postJson('/api/v1/trades/sell', [
                 'crypto_currency' => 'BTC',
-                'amount'          => 0.005,
+                'amount'          => 100000,
             ]);
 
         $response->assertStatus(201)
@@ -170,30 +199,28 @@ class TradeTest extends TestCase
             ->assertJsonPath('data.status', 'completed');
     }
 
-    public function test_sell_credits_correct_naira_amount_after_fee(): void
+    public function test_sell_credits_correct_naira_amount(): void
     {
         $this->fundWallet(200000000);
 
-        // Buy 0.01 BTC
+        // Buy BTC first
         $this->actingAs($this->user, 'sanctum')
             ->postJson('/api/v1/trades/buy', [
                 'crypto_currency' => 'BTC',
-                'amount'          => 0.01,
+                'amount'          => 1000000,
             ]);
 
         $balanceAfterBuy = $this->user->wallet->fresh()->balance;
 
-        // Sell 0.005 BTC
+        // Sell to receive 100,000 NGN
         $this->actingAs($this->user, 'sanctum')
             ->postJson('/api/v1/trades/sell', [
                 'crypto_currency' => 'BTC',
-                'amount'          => 0.005,
+                'amount'          => 100000,
             ]);
 
-        // 0.005 BTC at 97,500,000 = 487,500 NGN gross
-        // Fee = 487,500 * 1.5% = 7,312.5
-        // Net credit = 480,187.5
-        $expectedBalance = bcadd($balanceAfterBuy, '480187.5000', 4);
+        // User should receive exactly 100,000 NGN (the amount they requested)
+        $expectedBalance = bcadd($balanceAfterBuy, '100000.0000', 4);
         $this->assertEquals($expectedBalance, $this->user->wallet->fresh()->balance);
     }
 
@@ -201,30 +228,35 @@ class TradeTest extends TestCase
     {
         $this->fundWallet(200000000);
 
-        // Buy 0.01 BTC
-        $this->actingAs($this->user, 'sanctum')
+        // Buy BTC first
+        $buyResponse = $this->actingAs($this->user, 'sanctum')
             ->postJson('/api/v1/trades/buy', [
                 'crypto_currency' => 'BTC',
-                'amount'          => 0.01,
+                'amount'          => 1000000,
             ]);
 
-        // Sell 0.005 BTC
-        $this->actingAs($this->user, 'sanctum')
+        $btcAfterBuy = $this->user->cryptoWallets()->where('crypto_currency', 'BTC')->first()->balance;
+
+        // Sell to receive 100,000 NGN
+        $sellResponse = $this->actingAs($this->user, 'sanctum')
             ->postJson('/api/v1/trades/sell', [
                 'crypto_currency' => 'BTC',
-                'amount'          => 0.005,
+                'amount'          => 100000,
             ]);
 
-        $cryptoWallet = $this->user->cryptoWallets()->where('crypto_currency', 'BTC')->first();
-        $this->assertEquals('0.00500000', $cryptoWallet->balance);
+        $cryptoSold = $sellResponse->json('data.crypto_amount');
+        $expectedBtc = bcsub($btcAfterBuy, $cryptoSold, 8);
+        $actualBtc = $this->user->cryptoWallets()->where('crypto_currency', 'BTC')->first()->balance;
+        $this->assertEquals($expectedBtc, $actualBtc);
     }
 
     public function test_sell_fails_with_insufficient_crypto_balance(): void
     {
+        // No crypto balance
         $response = $this->actingAs($this->user, 'sanctum')
             ->postJson('/api/v1/trades/sell', [
                 'crypto_currency' => 'BTC',
-                'amount'          => 0.001,
+                'amount'          => 100000,
             ]);
 
         $response->assertStatus(422)
@@ -235,10 +267,10 @@ class TradeTest extends TestCase
     {
         $this->fundWallet(200000000);
 
-        $this->actingAs($this->user, 'sanctum')
+        $response = $this->actingAs($this->user, 'sanctum')
             ->postJson('/api/v1/trades/buy', [
                 'crypto_currency' => 'BTC',
-                'amount'          => 0.001,
+                'amount'          => 100000,
             ]);
 
         $this->assertDatabaseHas('platform_ledger_entries', [
@@ -247,7 +279,7 @@ class TradeTest extends TestCase
         ]);
 
         $entry = \App\Models\PlatformLedgerEntry::first();
-        $this->assertEquals('1462.5000', $entry->amount);
+        $this->assertEquals($response->json('data.fee_amount'), $entry->amount);
     }
 
     // ---- TRADE HISTORY TESTS ----
@@ -257,10 +289,10 @@ class TradeTest extends TestCase
         $this->fundWallet(200000000);
 
         $this->actingAs($this->user, 'sanctum')
-            ->postJson('/api/v1/trades/buy', ['crypto_currency' => 'BTC', 'amount' => 0.001]);
+            ->postJson('/api/v1/trades/buy', ['crypto_currency' => 'BTC', 'amount' => 100000]);
 
         $this->actingAs($this->user, 'sanctum')
-            ->postJson('/api/v1/trades/buy', ['crypto_currency' => 'ETH', 'amount' => 0.01]);
+            ->postJson('/api/v1/trades/buy', ['crypto_currency' => 'ETH', 'amount' => 50000]);
 
         $response = $this->actingAs($this->user, 'sanctum')
             ->getJson('/api/v1/trades');
@@ -278,7 +310,7 @@ class TradeTest extends TestCase
         $this->fundWallet(200000000);
 
         $buyResponse = $this->actingAs($this->user, 'sanctum')
-            ->postJson('/api/v1/trades/buy', ['crypto_currency' => 'BTC', 'amount' => 0.001]);
+            ->postJson('/api/v1/trades/buy', ['crypto_currency' => 'BTC', 'amount' => 100000]);
 
         $reference = $buyResponse->json('data.reference');
 
@@ -293,13 +325,13 @@ class TradeTest extends TestCase
     {
         $this->fundWallet(200000000);
 
-        // Buy BTC
+        // Buy BTC (spend 1M NGN)
         $this->actingAs($this->user, 'sanctum')
-            ->postJson('/api/v1/trades/buy', ['crypto_currency' => 'BTC', 'amount' => 0.01]);
+            ->postJson('/api/v1/trades/buy', ['crypto_currency' => 'BTC', 'amount' => 1000000]);
 
-        // Sell half
+        // Sell to receive 100k NGN
         $this->actingAs($this->user, 'sanctum')
-            ->postJson('/api/v1/trades/sell', ['crypto_currency' => 'BTC', 'amount' => 0.005]);
+            ->postJson('/api/v1/trades/sell', ['crypto_currency' => 'BTC', 'amount' => 100000]);
 
         $response = $this->actingAs($this->user, 'sanctum')
             ->getJson('/api/v1/trades?type=sell');

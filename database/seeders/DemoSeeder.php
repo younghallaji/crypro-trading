@@ -12,10 +12,11 @@ class DemoSeeder extends Seeder
     {
         // Create demo user
         $user = User::create([
-            'name'     => 'Demo User',
-            'email'    => 'demo@pgold.com',
-            'phone'    => '08000000000',
-            'password' => 'password',
+            'name'              => 'Demo User',
+            'email'             => 'demo@pgold.com',
+            'phone'             => '08000000000',
+            'password'          => 'password',
+            'email_verified_at' => now(),
         ]);
 
         // Fund wallet with 1,000,000 NGN

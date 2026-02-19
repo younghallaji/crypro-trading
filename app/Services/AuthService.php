@@ -8,6 +8,10 @@ use Illuminate\Validation\ValidationException;
 
 class AuthService
 {
+    public function __construct(
+        private readonly OtpService $otpService,
+    ) {}
+
     public function register(array $data): array
     {
         $user = User::create([
@@ -18,6 +22,8 @@ class AuthService
         ]);
 
         $token = $user->createToken('auth-token')->plainTextToken;
+
+        $this->otpService->send($user);
 
         return [
             'user'  => $user,
