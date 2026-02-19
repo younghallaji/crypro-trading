@@ -386,13 +386,18 @@ GET /api/v3/simple/price?ids=bitcoin,ethereum,tether&vs_currencies=usd,ngn
 
 - Trade endpoints (`POST /trades/buy`, `POST /trades/sell`) are rate-limited to 10 requests per minute per user via the `throttle:trades` middleware.
 
+## Reasonable Assumptions
+
+1. **Naira-based trade input** - Users specify how much Naira they want to spend (buy) or receive (sell), rather than specifying a crypto amount. This is more intuitive for end users who think in their local currency. The system calculates the corresponding crypto amount after applying fees.
+2. **Simulated deposits/withdrawals** - No real payment gateway integration. Deposits and withdrawals are instant, simulating a funded account for demonstration purposes.
+3. **OTP via application mail** - Verification OTPs are sent using the configured Laravel mail driver (`log` in development). In production, this would be configured with an SMTP provider or transactional email service.
+
 ## Trade-offs Due to Time Constraints
 
-1. **Simulated deposits/withdrawals** - No real payment gateway integration. Deposits and withdrawals are instant.
-2. **No admin endpoints** - No admin dashboard for viewing platform revenue or managing users.
-3. **Single rate source** - Only CoinGecko. In production, multiple rate sources would provide redundancy.
-4. **No WebSocket/real-time rates** - Rates are fetched on demand with caching.
-5. **No rate locking** - Rate can change between when user views it and when they submit a trade. In production, rates would be locked for a short window.
+1. **No admin endpoints** - No admin dashboard for viewing platform revenue or managing users.
+2. **Single rate source** - Only CoinGecko. In production, multiple rate sources would provide redundancy.
+3. **No WebSocket/real-time rates** - Rates are fetched on demand with caching.
+4. **No rate locking** - Rate can change between when user views it and when they submit a trade. In production, rates would be locked for a short window.
 
 ## Running Tests
 
@@ -429,3 +434,7 @@ Tests use SQLite in-memory database (configured in `phpunit.xml`) and mock CoinG
 | TradeTest | 16 | Naira-based buy/sell, fees, balances, validation, history |
 | FullFlowTest | 1 | End-to-end: register -> verify -> deposit -> buy -> sell -> history -> withdraw -> logout |
 | **Total** | **78** | **312 assertions** |
+
+## Approximate Time Spent
+
+~6-7 hours total across planning, implementation, testing, and documentation.
